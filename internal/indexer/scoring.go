@@ -1,12 +1,14 @@
 package indexer
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Port of hive/utils/post.py — post normalization and trending/hot scoring
@@ -207,12 +209,19 @@ func ComputePostBasic(post map[string]interface{}) PostBasic {
 
 // legacyPostFields is the whitelist preserved in hive_posts_cache.raw_json
 // (post_legacy, py:167).
+// legacyPostFields lists the legacy-useful subset of a steemd post in
+// condenser_api wire order (api_comment_object base members, then the
+// discussion extension — condenser_api.hpp:258/731). Legacy preserves this
+// order: post.py:post_legacy() copies keys via a dict comprehension over the
+// parsed response, and cached_post.py stores ujson.dumps() of it. root_comment
+// is absent from steemd 0.23.x discussion objects but stays listed (last) for
+// parity with post.py; it is emitted only if a response ever carries it.
 var legacyPostFields = []string{
-	"id", "url", "root_comment", "root_author", "root_permlink",
-	"root_title", "parent_author", "parent_permlink",
-	"max_accepted_payout", "percent_steem_dollars",
-	"curator_payout_value", "allow_replies", "allow_votes",
-	"allow_curation_rewards", "beneficiaries",
+	"id", "parent_author", "parent_permlink", "curator_payout_value",
+	"root_author", "root_permlink", "max_accepted_payout",
+	"percent_steem_dollars", "allow_replies", "allow_votes",
+	"allow_curation_rewards", "beneficiaries", "url", "root_title",
+	"root_comment",
 }
 
 // LegacyPostFields extracts the legacy-useful subset of a steemd post.
@@ -224,6 +233,102 @@ func LegacyPostFields(post map[string]interface{}) map[string]interface{} {
 		}
 	}
 	return out
+}
+
+// MarshalLegacyPost renders the legacy-useful subset of a steemd post as
+// compact JSON in steemd wire order, reproducing legacy's
+// ujson.dumps(post_legacy(post)) byte for byte (O6 2026-12-08: the Go sync
+// stored alphabetically-sorted keys because json.Marshal sorts map keys,
+// while legacy stores the chain's original field order).
+//
+// json.Marshal cannot be used directly for two reasons: Go maps carry no
+// order, and Marshal HTML-escapes <, >, & by default while ujson does not.
+func MarshalLegacyPost(post map[string]interface{}) ([]byte, error) {
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	first := true
+	for _, k := range legacyPostFields {
+		v, ok := post[k]
+		if !ok {
+			continue
+		}
+		if !first {
+			buf.WriteByte(',')
+		}
+		first = false
+		kb, err := marshalJSONNoEscape(k)
+		if err != nil {
+			return nil, fmt.Errorf("legacy field %s key: %w", k, err)
+		}
+		vb, err := marshalLegacyValue(v)
+		if err != nil {
+			return nil, fmt.Errorf("legacy field %s value: %w", k, err)
+		}
+		buf.Write(kb)
+		buf.WriteByte(':')
+		buf.Write(vb)
+	}
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
+}
+
+// marshalJSONNoEscape encodes v like json.Marshal but without HTML escaping.
+func marshalJSONNoEscape(v interface{}) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(b.Bytes(), "\n"), nil
+}
+
+// marshalLegacyValue encodes a legacy field value the way ujson does. For
+// top-level strings ujson additionally escapes forward slashes and all
+// non-ASCII runes by default (golden fixtures: "url":"\/steem\/@a\/...",
+// CJK titles as \uc0b0…, emoji as surrogate pairs \ud83d\udc4d), none of
+// which Go's encoder does. Non-string values (numbers, bools, the
+// beneficiaries array whose account names are ASCII) need no extra handling.
+func marshalLegacyValue(v interface{}) ([]byte, error) {
+	out, err := marshalJSONNoEscape(v)
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > 0 && out[0] == '"' {
+		out = escapeLegacyString(out)
+	}
+	return out, nil
+}
+
+// escapeLegacyString rewrites an already-marshaled JSON string literal the
+// way ujson renders it: '/' becomes \/ and every rune above ASCII becomes a
+// lowercase \uXXXX escape (surrogate pairs above the BMP). ASCII — including
+// the control-character and quote backslashes already produced by the
+// encoder — passes through untouched, and ujson does not HTML-escape &<>.
+func escapeLegacyString(b []byte) []byte {
+	var buf bytes.Buffer
+	buf.Grow(len(b))
+	for i := 0; i < len(b); {
+		c := b[i]
+		if c < utf8.RuneSelf {
+			i++
+			if c == '/' {
+				buf.WriteString(`\/`)
+			} else {
+				buf.WriteByte(c)
+			}
+			continue
+		}
+		r, size := utf8.DecodeRune(b[i:])
+		i += size
+		if r > 0xFFFF {
+			r -= 0x10000
+			fmt.Fprintf(&buf, `\u%04x\u%04x`, 0xD800+(r>>10), 0xDC00+(r&0x3FF))
+		} else {
+			fmt.Fprintf(&buf, `\u%04x`, r)
+		}
+	}
+	return buf.Bytes()
 }
 
 // PostPayout is the computed payout/vote state (post_payout, py:179).

@@ -164,7 +164,7 @@ Cached post data with computed fields for API queries.
 | body | TEXT | Post body |
 | votes | TEXT | Vote data |
 | json | TEXT | JSON metadata |
-| raw_json | TEXT | Raw post JSON |
+| raw_json | TEXT | Legacy-useful post subset in steemd wire order (compact, `/`-escaped, no HTML escaping; byte-identical with legacy's `ujson.dumps(post_legacy(post))`) |
 
 **Key Indexes:**
 - `hive_posts_cache_ix2`: (promoted) WHERE is_paidout = '0' AND promoted > 0 - Promoted posts
