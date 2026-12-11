@@ -2,7 +2,6 @@ package indexer
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -695,7 +694,7 @@ func (c *CachedPost) buildSQLs(ctx context.Context, pid int64, post map[string]i
 		vals["is_declined"] = basic.IsPayoutDeclined
 		vals["is_full_power"] = basic.IsFullPower
 		vals["is_paidout"] = basic.IsPaidout
-		vals["json"], _ = json.Marshal(basic.JSONMetadata)
+		vals["json"] = LegacyJSONBytes(basic.Metadata)
 		vals["raw_json"], _ = MarshalLegacyPost(post)
 	}
 
