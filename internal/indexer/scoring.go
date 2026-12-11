@@ -95,7 +95,11 @@ func isMentionAlnum(c byte) bool {
 
 // PostBasic is the result of basic post normalization (post_basic, py:99).
 type PostBasic struct {
-	JSONMetadata     map[string]interface{}
+	JSONMetadata map[string]interface{}
+	// Metadata is the same json_metadata as an ORDERED tree (post image
+	// mutation); the json column renders from it to preserve the on-chain
+	// key order like legacy's ujson.dumps(json.loads(...)) round-trip.
+	Metadata         *OrderedObject
 	Image            string
 	Tags             []string
 	IsNSFW           bool
@@ -111,39 +115,45 @@ type PostBasic struct {
 func ComputePostBasic(post map[string]interface{}) PostBasic {
 	b := PostBasic{JSONMetadata: map[string]interface{}{}}
 
-	if raw, ok := post["json_metadata"].(string); ok && raw != "" {
-		var md map[string]interface{}
-		if err := json.Unmarshal([]byte(raw), &md); err == nil && md != nil {
-			b.JSONMetadata = md
-		}
+	// Parse into an ORDERED tree: legacy round-trips json_metadata through
+	// json.loads (Python dicts keep the on-chain insertion order) and
+	// ujson.dumps when storing the json column, so a Go map — which has no
+	// order — cannot reproduce the stored bytes. The map consumed by the
+	// tags/image logic below is derived from this same tree, after the
+	// image mutation, so both views stay consistent.
+	if raw, ok := post["json_metadata"].(string); ok {
+		b.Metadata = parseOrderedJSONObject(raw)
 	}
 
 	// Thumb URL from md.image (wrapped if scalar; invalid entries dropped;
 	// key removed entirely when nothing survives — legacy mutates md).
-	if imgAny, ok := b.JSONMetadata["image"]; ok {
-		var imgs []interface{}
-		switch v := imgAny.(type) {
-		case []interface{}:
-			imgs = v
-		case string:
-			imgs = []interface{}{v}
-		}
-		var valid []interface{}
-		for _, e := range imgs {
-			s, ok := e.(string)
-			if !ok {
-				continue
+	if b.Metadata != nil {
+		if imgAny, ok := b.Metadata.Get("image"); ok {
+			var imgs []interface{}
+			switch v := imgAny.(type) {
+			case []interface{}:
+				imgs = v
+			case string:
+				imgs = []interface{}{v}
 			}
-			if u := SafeImgURL(s, 1024); u != "" {
-				valid = append(valid, u)
+			var valid []interface{}
+			for _, e := range imgs {
+				s, ok := e.(string)
+				if !ok {
+					continue
+				}
+				if u := SafeImgURL(s, 1024); u != "" {
+					valid = append(valid, u)
+				}
+			}
+			if len(valid) > 0 {
+				b.Metadata.Set("image", valid)
+				b.Image, _ = valid[0].(string)
+			} else {
+				b.Metadata.Remove("image")
 			}
 		}
-		if len(valid) > 0 {
-			b.JSONMetadata["image"] = valid
-			b.Image, _ = valid[0].(string)
-		} else {
-			delete(b.JSONMetadata, "image")
-		}
+		b.JSONMetadata = b.Metadata.ToMap()
 	}
 
 	// Tags: category first, then md.tags (list only); normalize, dedupe,
@@ -283,43 +293,60 @@ func marshalJSONNoEscape(v interface{}) ([]byte, error) {
 	return bytes.TrimRight(b.Bytes(), "\n"), nil
 }
 
-// marshalLegacyValue encodes a legacy field value the way ujson does. For
-// top-level strings ujson additionally escapes forward slashes and all
-// non-ASCII runes by default (golden fixtures: "url":"\/steem\/@a\/...",
-// CJK titles as \uc0b0…, emoji as surrogate pairs \ud83d\udc4d), none of
-// which Go's encoder does. Non-string values (numbers, bools, the
-// beneficiaries array whose account names are ASCII) need no extra handling.
+// marshalLegacyValue encodes a legacy field value the way ujson does.
+// Strings go through legacyEscapeString (ujson's own escaping: forward
+// slashes, non-ASCII, short control-character escapes). Non-string values
+// (numbers, bools, the beneficiaries array whose account names are ASCII)
+// need no extra handling.
 func marshalLegacyValue(v interface{}) ([]byte, error) {
-	out, err := marshalJSONNoEscape(v)
-	if err != nil {
-		return nil, err
+	if s, ok := v.(string); ok {
+		return legacyEscapeString(s), nil
 	}
-	if len(out) > 0 && out[0] == '"' {
-		out = escapeLegacyString(out)
-	}
-	return out, nil
+	return marshalJSONNoEscape(v)
 }
 
-// escapeLegacyString rewrites an already-marshaled JSON string literal the
-// way ujson renders it: '/' becomes \/ and every rune above ASCII becomes a
-// lowercase \uXXXX escape (surrogate pairs above the BMP). ASCII — including
-// the control-character and quote backslashes already produced by the
-// encoder — passes through untouched, and ujson does not HTML-escape &<>.
-func escapeLegacyString(b []byte) []byte {
+// legacyEscapeString renders a Go string as a complete ujson string literal
+// (including the surrounding quotes): '"' and '\' escaped; \b \t \n \f \r as
+// short escapes and other control characters as lowercase \u00XX; '/' as \/;
+// every rune above ASCII as a lowercase \uXXXX escape (surrogate pairs above
+// the BMP); and no HTML escaping of &<>. Verified byte-for-byte against
+// ujson 4.3.0 (escape table probed 2026-12-11). Shared by the raw_json path
+// (MarshalLegacyPost) and the json column renderer (renderOrderedJSON).
+func legacyEscapeString(s string) []byte {
 	var buf bytes.Buffer
-	buf.Grow(len(b))
-	for i := 0; i < len(b); {
-		c := b[i]
+	buf.Grow(len(s) + 2)
+	buf.WriteByte('"')
+	for i := 0; i < len(s); {
+		c := s[i]
 		if c < utf8.RuneSelf {
 			i++
-			if c == '/' {
+			switch c {
+			case '"':
+				buf.WriteString(`\"`)
+			case '\\':
+				buf.WriteString(`\\`)
+			case '\b':
+				buf.WriteString(`\b`)
+			case '\t':
+				buf.WriteString(`\t`)
+			case '\n':
+				buf.WriteString(`\n`)
+			case '\f':
+				buf.WriteString(`\f`)
+			case '\r':
+				buf.WriteString(`\r`)
+			case '/':
 				buf.WriteString(`\/`)
-			} else {
-				buf.WriteByte(c)
+			default:
+				if c < 0x20 {
+					fmt.Fprintf(&buf, `\u%04x`, c)
+				} else {
+					buf.WriteByte(c)
+				}
 			}
 			continue
 		}
-		r, size := utf8.DecodeRune(b[i:])
+		r, size := utf8.DecodeRuneInString(s[i:])
 		i += size
 		if r > 0xFFFF {
 			r -= 0x10000
@@ -328,6 +355,7 @@ func escapeLegacyString(b []byte) []byte {
 			fmt.Fprintf(&buf, `\u%04x`, r)
 		}
 	}
+	buf.WriteByte('"')
 	return buf.Bytes()
 }
 
