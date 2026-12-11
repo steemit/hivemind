@@ -696,7 +696,7 @@ func (c *CachedPost) buildSQLs(ctx context.Context, pid int64, post map[string]i
 		vals["is_full_power"] = basic.IsFullPower
 		vals["is_paidout"] = basic.IsPaidout
 		vals["json"], _ = json.Marshal(basic.JSONMetadata)
-		vals["raw_json"], _ = json.Marshal(LegacyPostFields(post))
+		vals["raw_json"], _ = MarshalLegacyPost(post)
 	}
 
 	// Pull out any pending promoted amount.
