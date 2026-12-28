@@ -2,6 +2,7 @@ package indexer
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -165,6 +166,12 @@ func TestSafeImgURL(t *testing.T) {
 	long := "http://" + string(make([]byte, 1100))
 	if u := SafeImgURL(long, 1024); u != "" {
 		t.Errorf("oversized should be empty")
+	}
+	// Python len() counts Unicode code points, not bytes (29M O6): a URL of
+	// 985 runes / 1344 UTF-8 bytes is VALID for max_size=1024.
+	cyrillic := "http://tsargrad.tv/uploads/" + strings.Repeat("фев/", 245) // 985 runes, 1344 bytes
+	if got := SafeImgURL(cyrillic, 1024); got != cyrillic {
+		t.Errorf("rune-length URL (985 runes / %d bytes) wrongly dropped", len(cyrillic))
 	}
 }
 

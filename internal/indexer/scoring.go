@@ -415,7 +415,7 @@ func ComputePostPayout(post map[string]interface{}) (PostPayout, error) {
 			rep = 25
 		}
 		rows = append(rows, fmt.Sprintf("%s,%s,%s,%s",
-			getStr(vote, "voter"), rsStr, pct, pyFloat(rep)))
+			getStr(vote, "voter"), rsStr, pct, pyRepString(rep)))
 	}
 	p.CSVotes = strings.Join(rows, "\n")
 
@@ -536,6 +536,19 @@ func pyFloat(f float64) string {
 		s += ".0"
 	}
 	return s
+}
+
+// pyRepString formats a rep_log10 result the way Python's rep_log10 returns
+// it: round(x, 2) yields an int 25 when max(out-9, 0) clamps to 0 (reputations
+// below 1e9 in absolute value), and a float (e.g. 25.0, 78.14) otherwise.
+// str(int) renders "25" while str(float) renders "25.0" — the votes CSV's
+// 4th field stores that rendering verbatim (29M O6: every vote row with a
+// sub-1e9 reputation diverged as "25" vs "25.0").
+func pyRepString(rep float64) string {
+	if rep == 25 {
+		return "25"
+	}
+	return pyFloat(rep)
 }
 
 // truncateRunes caps a string at n characters (Python slices by char).
