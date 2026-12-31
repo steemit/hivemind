@@ -115,7 +115,7 @@ func TestCachedPost_InsertFlushDualWrite(t *testing.T) {
 	if main.AuthorRep != 52 {
 		t.Errorf("author_rep = %v", main.AuthorRep)
 	}
-	if main.Votes != "bob,3000,10000,25.0" {
+	if main.Votes != "bob,3000,10000,25" {
 		t.Errorf("votes csv = %q", main.Votes)
 	}
 

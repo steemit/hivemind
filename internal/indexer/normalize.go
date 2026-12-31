@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Port of hive/utils/normalize.py (legacy reference for CachedPost scoring
@@ -262,8 +263,11 @@ func RepLog10(rep interface{}) (float64, error) {
 
 // SafeImgURL validates an image URL (size + http prefix) and returns it
 // trimmed; empty string when invalid. Mirrors safe_img_url (normalize.py:148).
+// Python len() counts Unicode code points, not bytes — use RuneCountInString
+// (29M O6: two Cyrillic/Burmese URLs at 985/814 chars were byte-length >= 1024
+// and wrongly dropped by the byte comparison).
 func SafeImgURL(url string, maxSize int) string {
-	if url != "" && len(url) < maxSize && strings.HasPrefix(url, "http") {
+	if url != "" && utf8.RuneCountInString(url) < maxSize && strings.HasPrefix(url, "http") {
 		return strings.TrimSpace(url)
 	}
 	return ""

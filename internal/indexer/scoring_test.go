@@ -204,11 +204,11 @@ func TestComputePostPayout(t *testing.T) {
 	if len(lines) != 3 {
 		t.Fatalf("CSVotes lines = %d: %q", len(lines), p.CSVotes)
 	}
-	// rep 0 → 25 → Python str() keeps ".0".
-	if lines[0] != "bob,2000,10000,25.0" {
+	// rep 0 → rep_log10 clamps to int 25 → Python str() renders "25" (no ".0").
+	if lines[0] != "bob,2000,10000,25" {
 		t.Errorf("line0 = %q", lines[0])
 	}
-	if lines[1] != "carol,-1000,-5000,25.0" {
+	if lines[1] != "carol,-1000,-5000,25" {
 		t.Errorf("line1 = %q", lines[1])
 	}
 	// Scores: rshares=1000 → mod=1e-4 → order=0 → ±0; anchor trend.
@@ -290,5 +290,23 @@ func TestPyFloat(t *testing.T) {
 	}
 	if pyFloat(-7.25) != "-7.25" {
 		t.Errorf("pyFloat(-7.25) = %q", pyFloat(-7.25))
+	}
+}
+
+// TestPyRepString pins the votes-CSV rendering of rep_log10 results: the
+// clamped int 25 renders without ".0", everything else via pyFloat (29M O6:
+// every sub-1e9-reputation vote row diverged as "25" vs "25.0").
+func TestPyRepString(t *testing.T) {
+	if pyRepString(25) != "25" {
+		t.Errorf("pyRepString(25) = %q", pyRepString(25))
+	}
+	if pyRepString(34) != "34.0" {
+		t.Errorf("pyRepString(34) = %q", pyRepString(34))
+	}
+	if pyRepString(78.14) != "78.14" {
+		t.Errorf("pyRepString(78.14) = %q", pyRepString(78.14))
+	}
+	if pyRepString(-2.9) != "-2.9" {
+		t.Errorf("pyRepString(-2.9) = %q", pyRepString(-2.9))
 	}
 }
